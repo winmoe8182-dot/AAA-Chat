@@ -1172,50 +1172,121 @@ body.theme-dark #darkVideo {
 </div>
 
 <script type="module">
-import {initializeApp} from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+
 import {
-  getAuth,GoogleAuthProvider,signInWithRedirect,getRedirectResult,
- createUserWithEmailAndPassword,signInWithEmailAndPassword,
-  onAuthStateChanged,signOut,sendPasswordResetEmail,
- RecaptchaVerifier,signInWithPhoneNumber
+  getAuth,
+  GoogleAuthProvider,
+  signInWithRedirect,
+  getRedirectResult,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  onAuthStateChanged,
+  signOut,
+  sendPasswordResetEmail,
+  RecaptchaVerifier,
+  signInWithPhoneNumber
 } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+
 import {
- getFirestore,doc,setDoc,getDoc,collection,addDoc,
- query,orderBy,onSnapshot,serverTimestamp
+  getFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  collection,
+  addDoc,
+  query,
+  orderBy,
+  onSnapshot,
+  serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
 
-const firebaseConfig={
- apiKey:"AIzaSyD86p4SjSiMlc3pVU_8JaN5uq0S0H0qn4Q",
- authDomain:"aaa-chat-1a5bc.firebaseapp.com",
- projectId:"aaa-chat-1a5bc",
- storageBucket:"aaa-chat-1a5bc.firebasestorage.app",
- messagingSenderId:"1036081337978",
- appId:"1:1036081337978:web:a33b6f006c5ab14baacdc3",
- measurementId:"G-373Q016V22"
+// FIREBASE CONFIG
+const firebaseConfig = {
+  apiKey: "AIzaSyD86p4SjSiMlc3pVU_8JaN5uq0S0H0qn4Q",
+  authDomain: "aaa-chat-1a5bc.firebaseapp.com",
+  projectId: "aaa-chat-1a5bc",
+  storageBucket: "aaa-chat-1a5bc.firebasestorage.app",
+  messagingSenderId: "1036081337978",
+  appId: "1:1036081337978:web:a33b6f006c5ab14baacdc3",
+  measurementId: "G-373Q016V22"
 };
 
-const app=initializeApp(firebaseConfig);
-const auth=getAuth(app);
-const db=getFirestore(app);
-const provider=new GoogleAuthProvider();
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const provider = new GoogleAuthProvider();
 
-const $=id=>document.getElementById(id);
+const $ = id => document.getElementById(id);
+
+let currentUser = null;
+let stopMessages = null;
+let stopVideos = null;
+
+let confirmationResult = null;
+let recaptchaVerifier = null;
+let otpTimer = null;
+
+// IMAGEKIT CONFIG
+const WORKER_URL =
+  "https://throbbing-glade-3fab.soe214739.workers.dev";
+
+const IMAGEKIT_UPLOAD_URL =
+  "https://upload.imagekit.io/api/v1/files/upload";
+
+// VIDEO PLAYBACK OBSERVER
+const videosFeed = $("videosFeed");
+
+const homePlaybackObserver = new IntersectionObserver(entries => {
+  entries.forEach(entry => {
+    const video = entry.target;
+
+    if (
+      entry.isIntersecting &&
+      entry.intersectionRatio >= 0.6 &&
+      $("homePage").classList.contains("active")
+    ) {
+      document.querySelectorAll(".video-post-player").forEach(other => {
+        if (other !== video) {
+          other.pause();
+        }
+      });
+
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  });
+}, {
+  root: videosFeed,
+  threshold: [0, 0.6, 1]
+});
+
 // PAGE NAVIGATION
 document.querySelectorAll(".nav-item").forEach(button => {
   button.onclick = () => {
     const page = button.dataset.page;
+    const targetPage = $(page);
+
+    if (!targetPage) return;
 
     document.querySelectorAll(".app-page").forEach(section => {
       section.classList.remove("active");
     });
 
-    $(page).classList.add("active");
+    targetPage.classList.add("active");
 
     document.querySelectorAll(".nav-item").forEach(item => {
       item.classList.remove("active");
     });
 
     button.classList.add("active");
+
+    if (page !== "homePage") {
+      document.querySelectorAll(".video-post-player").forEach(video => {
+        video.pause();
+      });
+    }
   };
 });
 
@@ -1225,9 +1296,11 @@ document.querySelectorAll("[data-home-tab]").forEach(button => {
     document.querySelectorAll("[data-home-tab]").forEach(item => {
       item.classList.remove("active");
     });
+
     button.classList.add("active");
   };
 });
+
 // HOME VIDEO SEARCH
 $("homeSearchToggle").onclick = () => {
   const box = $("homeSearchBox");
@@ -1264,6 +1337,7 @@ const homeVideoObserver = new MutationObserver(() => {
 homeVideoObserver.observe($("videosFeed"), {
   childList: true
 });
+
 // VIDEO PICKER
 $("selectVideo").onclick = () => {
   $("videoFile").click();
@@ -1271,171 +1345,17 @@ $("selectVideo").onclick = () => {
 
 $("videoFile").onchange = () => {
   const file = $("videoFile").files[0];
+
   $("videoStatus").textContent = file
     ? "ရွေးထားသော Video: " + file.name
     : "";
 };
-// UPLOAD VIDEO AND SAVE TO FIRESTORE
-$("uploadVideo").onclick = async () => {
-  try {
-    if (!currentUser) {
-      throw new Error("အရင် Login ဝင်ပါ။");
-    }
 
-    const file = $("videoFile").files[0];
-    const caption = $("videoCaption").value.trim();
-
-    if (!file) {
-      throw new Error("Video ရွေးချယ်ပါ။");
-    }
-
-    $("uploadVideo").disabled = true;
-
-    const uploaded = await uploadVideoToImageKit(file);
-
-    const profile = await getDoc(
-      doc(db, "users", currentUser.uid)
-    );
-
-    await addDoc(collection(db, "videos"), {
-      uid: currentUser.uid,
-      nickname: profile.data()?.nickname || "User",
-      videoUrl: uploaded.url,
-      caption: caption,
-      createdAt: serverTimestamp()
-    });
-
-    $("videoStatus").textContent = "Video တင်ပြီးပါပြီ။";
-    $("videoFile").value = "";
-    $("videoCaption").value = "";
-
-  } catch (error) {
-    $("videoStatus").textContent = "Upload Error: " + error.message;
-  } finally {
-    $("uploadVideo").disabled = false;
-  }// HOME VIDEO AUTO PLAY
-const homePlaybackObserver = new IntersectionObserver(entries => {
-  entries.forEach(entry => {
-    const video = entry.target;
-
-    if (
-      entry.isIntersecting &&
-      entry.intersectionRatio >= 0.6 &&
-      $("homePage").classList.contains("active")
-    ) {
-      document.querySelectorAll(".video-post-player").forEach(other => {
-        if (other !== video) {
-          other.pause();
-        }
-      });
-
-      video.play().catch(() => {});
-    } else {
-      video.pause();
-    }
-  });
-}, {
-  root: $("videosFeed"),
-  threshold: [0, 0.6, 1]
-});
-};// DISPLAY VIDEOS ON HOME
-const videosQuery = query(
-  collection(db, "videos"),
-  orderBy("createdAt", "desc")
-);
-
-onSnapshot(videosQuery, snapshot => {
-  const feed = $("videosFeed");
-  feed.innerHTML = "";
-
-  if (snapshot.empty) {
-    feed.textContent = "Video မရှိသေးပါ။";
-    return;
-  }
-
-  snapshot.forEach(item => {
-    const data = item.data();
-
-    const card = document.createElement("div");
-    card.className = "video-post";
-
-    const video = document.createElement("video");
-    video.src = data.videoUrl;
-    video.playsInline = true;
-video.muted = true;
-video.autoplay = true;
-video.loop = true;
-    video.preload = "metadata";
-    video.className = "video-post-player";
-
-    const info = document.createElement("div");
-    info.className = "video-post-info";
-
-    const name = document.createElement("strong");
-    name.textContent = "@" + (data.nickname || "User");
-
-    const caption = document.createElement("p");
-    caption.textContent = data.caption || "";
-
-    info.append(name, caption);
-
-    const actions = document.createElement("div");
-    actions.className = "video-post-actions";
-
-    const like = document.createElement("button");
-    like.type = "button";
-    like.textContent = "♡";
-    like.onclick = () => {
-      like.classList.toggle("selected");
-      like.textContent =
-        like.classList.contains("selected") ? "♥" : "♡";
-    };
-
-    const comment = document.createElement("button");
-    comment.type = "button";
-    comment.textContent = "💬";
-
-    const save = document.createElement("button");
-    save.type = "button";
-    save.textContent = "🔖";
-    save.onclick = () => {
-      save.classList.toggle("selected");
-    };
-
-    const share = document.createElement("button");
-    share.type = "button";
-    share.textContent = "↗";
-    share.onclick = async () => {
-      if (navigator.share) {
-        try {
-          await navigator.share({
-            title: "RAKHINE CHAT",
-            text: data.caption || "",
-            url: data.videoUrl
-          });
-        } catch (error) {}
-      } else {
-        await navigator.clipboard.writeText(data.videoUrl);
-        alert("Video Link ကို Copy လုပ်ပြီးပါပြီ။");
-      }
-    };
-
-    actions.append(like, comment, save, share);
-    card.append(video, info, actions);
-    feed.appendChild(card);
-homePlaybackObserver.observe(video);
-  });
-});
-
-// IMAGEKIT VIDEO UPLOAD
-const WORKER_URL =
-  "https://throbbing-glade-3fab.soe214739.workers.dev";
-
-const IMAGEKIT_UPLOAD_URL =
-  "https://upload.imagekit.io/api/v1/files/upload";
-
+// IMAGEKIT VIDEO UPLOAD FUNCTION
 async function uploadVideoToImageKit(file) {
-  if (!file) throw new Error("Video ရွေးချယ်ပါ။");
+  if (!file) {
+    throw new Error("Video ရွေးချယ်ပါ။");
+  }
 
   if (!file.type.startsWith("video/")) {
     throw new Error("Video ဖိုင်ကိုသာ ရွေးချယ်ပါ။");
@@ -1443,7 +1363,6 @@ async function uploadVideoToImageKit(file) {
 
   $("videoStatus").textContent = "Upload ပြင်ဆင်နေပါသည်...";
 
-  // Worker မှ Upload Authentication ရယူခြင်း
   const authResponse = await fetch(WORKER_URL);
 
   if (!authResponse.ok) {
@@ -1488,177 +1407,7 @@ async function uploadVideoToImageKit(file) {
   return result;
 }
 
-
-$("phoneTab").onclick = () => {
-  $("phoneLogin").style.display = "block";
-  $("emailLogin").style.display = "none";
-
-  $("phoneTab").classList.add("active");
-  $("emailTab").classList.remove("active");
-};
-
-$("emailTab").onclick = () => {
-  $("phoneLogin").style.display = "none";
-  $("emailLogin").style.display = "block";
-
-  $("emailTab").classList.add("active");
-  $("phoneTab").classList.remove("active");
-};
-
-$("showThemes").onclick = () => {
-  const panel = $("themePanel");
-  panel.style.display =
-    panel.style.display === "none" ? "block" : "none";
-};
-$("togglePassword").onclick = () => {
-  const password = $("password");
-  const visible = password.type === "password";
-  password.type = visible ? "text" : "password";
-  $("togglePassword").textContent = visible ? "🙈" : "👁️";
-};
-$("reset").onclick = async () => {
-  const email = $("email").value.trim();
-
-  if (!email) {
-    $("status").textContent = "အရင်ဆုံး Gmail ထည့်ပေးပါ။";
-    return;
-  }
-
-  try {
-    await sendPasswordResetEmail(auth, email);
-    $("status").textContent =
-      "Password ပြန်သတ်မှတ်ရန် Email ပို့ပြီးပါပြီ။ Gmail ကို စစ်ဆေးပါ။";
-  } catch (error) {
-    $("status").textContent =
-      "Error: " + error.code;
-  }
-};
-// PHONE OTP LOGIN
-let confirmationResult = null;
-let recaptchaVerifier = null;
-let otpTimer = null;
-
-function setupRecaptcha() {
-  if (recaptchaVerifier) return recaptchaVerifier;
-
-  recaptchaVerifier = new RecaptchaVerifier(
-    auth,
-    "recaptcha-container",
-    {
-      size: "normal",
-      callback: () => {
-        $("status").textContent = "အတည်ပြုမှု အောင်မြင်ပါပြီ။";
-      },
-      "expired-callback": () => {
-        $("status").textContent =
-          "reCAPTCHA သက်တမ်းကုန်သွားပါပြီ။ ပြန်စမ်းပါ။";
-      }
-    }
-  );
-
-  return recaptchaVerifier;
-}
-
-$("sendOtp").onclick = async () => {
-  try {
-    const phone = $("phoneNumber").value.trim();
-
-    if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
-      throw new Error("နိုင်ငံကုဒ်နဲ့ ဖုန်းနံပါတ်ထည့်ပါ။ ဥပမာ +959...");
-    }
-
-    $("sendOtp").disabled = true;
-
-    const verifier = setupRecaptcha();
-
-    confirmationResult =
-      await signInWithPhoneNumber(auth, phone, verifier);
-
-    $("otpSection").style.display = "block";
-startOtpTimer();
-    $("status").textContent = "OTP ကုဒ် ပို့ပြီးပါပြီ။ SMS ကို စစ်ဆေးပါ။";
-
-  } catch (error) {
-    $("status").textContent =
-      "OTP Error: " + error.code + " / " + error.message;
-
-    $("sendOtp").disabled = false;
-  }
-};
-
-$("verifyOtp").onclick = async () => {
-  try {
-    if (!confirmationResult) {
-      throw new Error("အရင်ဆုံး OTP ကုဒ်တောင်းပါ။");
-    }
-
-    const code = $("otpCode").value.trim();
-
-    if (!/^\d{6}$/.test(code)) {
-      throw new Error("OTP ၆ လုံး ထည့်ပါ။");
-    }
-
-    await confirmationResult.confirm(code);
-
-    $("status").textContent = "Phone Login အောင်မြင်ပါပြီ။";
-
-  } catch (error) {
-    $("status").textContent =
-      "OTP Error: " + error.code + " / " + error.message;
-  }
-};
-// OTP RESEND TIMER
-function startOtpTimer() {
-  let seconds = 60;
-
-  $("resendOtp").disabled = true;
-  $("otpTimer").textContent = "OTP ပြန်ပို့ရန် " + seconds + " စက္ကန့်";
-
-  clearInterval(otpTimer);
-
-  otpTimer = setInterval(() => {
-    seconds--;
-
-    $("otpTimer").textContent =
-      "OTP ပြန်ပို့ရန် " + seconds + " စက္ကန့်";
-
-    if (seconds <= 0) {
-      clearInterval(otpTimer);
-      $("resendOtp").disabled = false;
-      $("otpTimer").textContent = "OTP ပြန်ပို့နိုင်ပါပြီ။";
-    }
-  }, 1000);
-}
-
-$("resendOtp").onclick = async () => {
-  try {
-    $("resendOtp").disabled = true;
-
-    if (recaptchaVerifier) {
-      recaptchaVerifier.clear();
-      recaptchaVerifier = null;
-    }
-
-    const phone = $("phoneNumber").value.trim();
-    const verifier = setupRecaptcha();
-
-    confirmationResult =
-      await signInWithPhoneNumber(auth, phone, verifier);
-
-    $("status").textContent = "OTP အသစ် ပို့ပြီးပါပြီ။";
-    startOtpTimer();
-
-  } catch (error) {
-    $("status").textContent =
-      "OTP Error: " + error.code + " / " + error.message;
-
-    $("resendOtp").disabled = false;
-  }
-};
-let currentUser=null;
-let stopMessages=null;
-
- // UPLOAD VIDEO AND SAVE TO FIRESTORE
+// UPLOAD VIDEO AND SAVE TO FIRESTORE
 $("uploadVideo").onclick = async () => {
   try {
     if (!currentUser) {
@@ -1693,118 +1442,548 @@ $("uploadVideo").onclick = async () => {
     $("videoCaption").value = "";
 
   } catch (error) {
-    $("videoStatus").textContent = "Upload Error: " + error.message;
+    $("videoStatus").textContent =
+      "Upload Error: " + error.message;
+
   } finally {
     $("uploadVideo").disabled = false;
   }
 };
 
-$("signup").onclick=async()=>{
- try{
-  const email=$("email").value.trim();
-  const password=$("password").value;
-  const nickname=$("nickname").value.trim();
-  if(!nickname) throw Error("Nickname ထည့်ပါ");
-  const result=await createUserWithEmailAndPassword(auth,email,password);
-  await setDoc(doc(db,"users",result.user.uid),{
-   nickname,createdAt:serverTimestamp()
-  });
- }catch(e){$("status").textContent=e.message}
-};
-
-$("signin").onclick=async()=>{
- try{
-  await signInWithEmailAndPassword(
-   auth,$("email").value.trim(),$("password").value
-  );
- }catch(e){$("status").textContent=e.message}
-};
-
-$("google").onclick=async()=>{
- try{
-  await signInWithRedirect(auth,provider);
- }catch(e){$("status").textContent=e.message}
-};
-
-getRedirectResult(auth)
- .then(result=>{
-  if(result && result.user){
-   $("status").textContent =
-    "Google Login Success: " + result.user.email;
+// DISPLAY VIDEOS ON HOME
+function loadVideos() {
+  if (stopVideos) {
+    stopVideos();
+    stopVideos = null;
   }
- })
- .catch(error=>{
-  $("status").textContent =
-   "Google Login Error: " + error.code + " / " + error.message;
- });
 
-onAuthStateChanged(auth,async user=>{
- currentUser=user;
+  homePlaybackObserver.disconnect();
 
- if(!user){
-  document.querySelector(".card").style.display="flex";
-  $("login").style.display="flex";
-  $("app").style.display="none";
-  if(stopMessages) stopMessages();
-  return;
- }
+  const videosQuery = query(
+    collection(db, "videos"),
+    orderBy("createdAt", "desc")
+  );
 
- document.querySelector(".card").style.display="none";
- $("app").style.display="block";
+  stopVideos = onSnapshot(
+    videosQuery,
+    snapshot => {
+      const feed = $("videosFeed");
 
- $("profileEmail").textContent = user.email || "";
+      homePlaybackObserver.disconnect();
+      feed.innerHTML = "";
 
- let profile=await getDoc(doc(db,"users",user.uid));
+      if (snapshot.empty) {
+        feed.textContent = "Video မရှိသေးပါ။";
+        return;
+      }
 
- if(!profile.exists() && user.displayName){
-  await setDoc(doc(db,"users",user.uid),{
-   nickname:user.displayName,
-   createdAt:serverTimestamp()
-  });
-  profile=await getDoc(doc(db,"users",user.uid));
- }
+      snapshot.forEach(item => {
+        const data = item.data();
 
- $("profileName").textContent =
-  profile.data()?.nickname || user.displayName || "User";
+        const card = document.createElement("div");
+        card.className = "video-post";
 
- loadMessages();
-});
+        const video = document.createElement("video");
+        video.src = data.videoUrl;
+        video.playsInline = true;
+        video.muted = true;
+        video.autoplay = true;
+        video.loop = true;
+        video.preload = "metadata";
+        video.className = "video-post-player";
 
-function loadMessages(){
- if(stopMessages) stopMessages();
- const q=query(
-  collection(db,"rooms","main","messages"),
-  orderBy("createdAt")
- );
- stopMessages=onSnapshot(q,snapshot=>{
-  $("messages").innerHTML="";
-  snapshot.forEach(item=>{
-   const data=item.data();
-   const p=document.createElement("p");
-   p.textContent=(data.nickname||"User")+": "+(data.text||"");
-   $("messages").appendChild(p);
-  });
-  $("messages").scrollTop=$("messages").scrollHeight;
- },error=>{
-  $("chatStatus").textContent=error.message;
- });
+        const info = document.createElement("div");
+        info.className = "video-post-info";
+
+        const name = document.createElement("strong");
+        name.textContent = "@" + (data.nickname || "User");
+
+        const caption = document.createElement("p");
+        caption.textContent = data.caption || "";
+
+        info.append(name, caption);
+
+        const actions = document.createElement("div");
+        actions.className = "video-post-actions";
+
+        const like = document.createElement("button");
+        like.type = "button";
+        like.textContent = "♡";
+
+        like.onclick = () => {
+          like.classList.toggle("selected");
+
+          like.textContent =
+            like.classList.contains("selected") ? "♥" : "♡";
+        };
+
+        const comment = document.createElement("button");
+        comment.type = "button";
+        comment.textContent = "💬";
+
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = "🔖";
+
+        save.onclick = () => {
+          save.classList.toggle("selected");
+        };
+
+        const share = document.createElement("button");
+        share.type = "button";
+        share.textContent = "↗";
+
+        share.onclick = async () => {
+          if (navigator.share) {
+            try {
+              await navigator.share({
+                title: "RAKHINE CHAT",
+                text: data.caption || "",
+                url: data.videoUrl
+              });
+            } catch (error) {}
+          } else {
+            try {
+              await navigator.clipboard.writeText(data.videoUrl);
+              alert("Video Link ကို Copy လုပ်ပြီးပါပြီ။");
+            } catch (error) {
+              alert("Link Copy မလုပ်နိုင်ပါ။");
+            }
+          }
+        };
+
+        actions.append(like, comment, save, share);
+        card.append(video, info, actions);
+        feed.appendChild(card);
+
+        homePlaybackObserver.observe(video);
+      });
+
+      filterHomeVideos($("homeSearchInput").value);
+    },
+    error => {
+      $("videoStatus").textContent =
+        "Video Load Error: " + error.message;
+    }
+  );
 }
 
-$("send").onclick=async()=>{
- try{
-  const text=$("message").value.trim();
-  if(!text)return;
-  const profile=await getDoc(doc(db,"users",currentUser.uid));
-  await addDoc(collection(db,"rooms","main","messages"),{
-   uid:currentUser.uid,
-   nickname:profile.data()?.nickname||"User",
-   text,createdAt:serverTimestamp()
-  });
-  $("message").value="";
- }catch(e){$("chatStatus").textContent=e.message}
+// PHONE / EMAIL TABS
+$("phoneTab").onclick = () => {
+  $("phoneLogin").style.display = "block";
+  $("emailLogin").style.display = "none";
+
+  $("phoneTab").classList.add("active");
+  $("emailTab").classList.remove("active");
 };
 
-$("logout").onclick=()=>signOut(auth);
+$("emailTab").onclick = () => {
+  $("phoneLogin").style.display = "none";
+  $("emailLogin").style.display = "block";
+
+  $("emailTab").classList.add("active");
+  $("phoneTab").classList.remove("active");
+};
+
+// THEME PANEL
+$("showThemes").onclick = () => {
+  const panel = $("themePanel");
+
+  panel.style.display =
+    panel.style.display === "none" ? "block" : "none";
+};
+
+// PASSWORD SHOW / HIDE
+$("togglePassword").onclick = () => {
+  const password = $("password");
+  const visible = password.type === "password";
+
+  password.type = visible ? "text" : "password";
+
+  $("togglePassword").textContent =
+    visible ? "🙈" : "👁️";
+};
+
+// RESET PASSWORD
+$("reset").onclick = async () => {
+  const email = $("email").value.trim();
+
+  if (!email) {
+    $("status").textContent = "အရင်ဆုံး Gmail ထည့်ပေးပါ။";
+    return;
+  }
+
+  try {
+    await sendPasswordResetEmail(auth, email);
+
+    $("status").textContent =
+      "Password ပြန်သတ်မှတ်ရန် Email ပို့ပြီးပါပြီ။ Gmail ကို စစ်ဆေးပါ။";
+
+  } catch (error) {
+    $("status").textContent = "Error: " + error.code;
+  }
+};
+
+// PHONE OTP LOGIN
+function setupRecaptcha() {
+  if (recaptchaVerifier) {
+    return recaptchaVerifier;
+  }
+
+  recaptchaVerifier = new RecaptchaVerifier(
+    auth,
+    "recaptcha-container",
+    {
+      size: "normal",
+
+      callback: () => {
+        $("status").textContent = "အတည်ပြုမှု အောင်မြင်ပါပြီ။";
+      },
+
+      "expired-callback": () => {
+        $("status").textContent =
+          "reCAPTCHA သက်တမ်းကုန်သွားပါပြီ။ ပြန်စမ်းပါ။";
+      }
+    }
+  );
+
+  return recaptchaVerifier;
+}
+
+// SEND OTP
+$("sendOtp").onclick = async () => {
+  try {
+    const phone = $("phoneNumber").value.trim();
+
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+      throw new Error(
+        "နိုင်ငံကုဒ်နဲ့ ဖုန်းနံပါတ်ထည့်ပါ။ ဥပမာ +959..."
+      );
+    }
+
+    $("sendOtp").disabled = true;
+
+    const verifier = setupRecaptcha();
+
+    confirmationResult = await signInWithPhoneNumber(
+      auth,
+      phone,
+      verifier
+    );
+
+    $("otpSection").style.display = "block";
+
+    startOtpTimer();
+
+    $("status").textContent =
+      "OTP ကုဒ် ပို့ပြီးပါပြီ။ SMS ကို စစ်ဆေးပါ။";
+
+  } catch (error) {
+    $("status").textContent =
+      "OTP Error: " + error.code + " / " + error.message;
+
+    $("sendOtp").disabled = false;
+  }
+};
+
+// VERIFY OTP
+$("verifyOtp").onclick = async () => {
+  try {
+    if (!confirmationResult) {
+      throw new Error("အရင်ဆုံး OTP ကုဒ်တောင်းပါ။");
+    }
+
+    const code = $("otpCode").value.trim();
+
+    if (!/^\d{6}$/.test(code)) {
+      throw new Error("OTP ၆ လုံး ထည့်ပါ။");
+    }
+
+    await confirmationResult.confirm(code);
+
+    $("status").textContent =
+      "Phone Login အောင်မြင်ပါပြီ။";
+
+  } catch (error) {
+    $("status").textContent =
+      "OTP Error: " + error.code + " / " + error.message;
+  }
+};
+
+// OTP RESEND TIMER
+function startOtpTimer() {
+  let seconds = 60;
+
+  $("resendOtp").disabled = true;
+
+  $("otpTimer").textContent =
+    "OTP ပြန်ပို့ရန် " + seconds + " စက္ကန့်";
+
+  clearInterval(otpTimer);
+
+  otpTimer = setInterval(() => {
+    seconds--;
+
+    $("otpTimer").textContent =
+      "OTP ပြန်ပို့ရန် " + seconds + " စက္ကန့်";
+
+    if (seconds <= 0) {
+      clearInterval(otpTimer);
+
+      $("resendOtp").disabled = false;
+
+      $("otpTimer").textContent =
+        "OTP ပြန်ပို့နိုင်ပါပြီ။";
+    }
+  }, 1000);
+}
+
+// RESEND OTP
+$("resendOtp").onclick = async () => {
+  try {
+    $("resendOtp").disabled = true;
+
+    if (recaptchaVerifier) {
+      recaptchaVerifier.clear();
+      recaptchaVerifier = null;
+    }
+
+    const phone = $("phoneNumber").value.trim();
+
+    const verifier = setupRecaptcha();
+
+    confirmationResult = await signInWithPhoneNumber(
+      auth,
+      phone,
+      verifier
+    );
+
+    $("status").textContent = "OTP အသစ် ပို့ပြီးပါပြီ။";
+
+    startOtpTimer();
+
+  } catch (error) {
+    $("status").textContent =
+      "OTP Error: " + error.code + " / " + error.message;
+
+    $("resendOtp").disabled = false;
+  }
+};
+
+// EMAIL SIGN UP
+$("signup").onclick = async () => {
+  try {
+    const email = $("email").value.trim();
+    const password = $("password").value;
+    const nickname = $("nickname").value.trim();
+
+    if (!nickname) {
+      throw new Error("Nickname ထည့်ပါ။");
+    }
+
+    const result = await createUserWithEmailAndPassword(
+      auth,
+      email,
+      password
+    );
+
+    await setDoc(doc(db, "users", result.user.uid), {
+      nickname: nickname,
+      createdAt: serverTimestamp()
+    });
+
+  } catch (error) {
+    $("status").textContent = error.message;
+  }
+};
+
+// EMAIL SIGN IN
+$("signin").onclick = async () => {
+  try {
+    await signInWithEmailAndPassword(
+      auth,
+      $("email").value.trim(),
+      $("password").value
+    );
+
+  } catch (error) {
+    $("status").textContent = error.message;
+  }
+};
+
+// GOOGLE LOGIN
+$("google").onclick = async () => {
+  try {
+    await signInWithRedirect(auth, provider);
+
+  } catch (error) {
+    $("status").textContent = error.message;
+  }
+};
+
+// GOOGLE REDIRECT RESULT
+getRedirectResult(auth)
+  .then(result => {
+    if (result && result.user) {
+      $("status").textContent =
+        "Google Login Success: " + result.user.email;
+    }
+  })
+  .catch(error => {
+    $("status").textContent =
+      "Google Login Error: " +
+      error.code + " / " + error.message;
+  });
+
+// AUTH STATE
+onAuthStateChanged(auth, async user => {
+  currentUser = user;
+
+  if (!user) {
+    document.querySelector(".card").style.display = "flex";
+
+    $("login").style.display = "flex";
+    $("app").style.display = "none";
+
+    if (stopMessages) {
+      stopMessages();
+      stopMessages = null;
+    }
+
+    if (stopVideos) {
+      stopVideos();
+      stopVideos = null;
+    }
+
+    homePlaybackObserver.disconnect();
+
+    document.querySelectorAll(".video-post-player").forEach(video => {
+      video.pause();
+    });
+
+    return;
+  }
+
+  document.querySelector(".card").style.display = "none";
+
+  $("app").style.display = "block";
+
+  $("login").style.display = "none";
+
+  $("profileEmail").textContent =
+    user.email || user.phoneNumber || "";
+
+  try {
+    let profile = await getDoc(
+      doc(db, "users", user.uid)
+    );
+
+    if (!profile.exists()) {
+      await setDoc(doc(db, "users", user.uid), {
+        nickname: user.displayName || user.phoneNumber || "User",
+        createdAt: serverTimestamp()
+      });
+
+      profile = await getDoc(
+        doc(db, "users", user.uid)
+      );
+    }
+
+    $("profileName").textContent =
+      profile.data()?.nickname ||
+      user.displayName ||
+      user.phoneNumber ||
+      "User";
+
+    loadMessages();
+    loadVideos();
+
+  } catch (error) {
+    $("chatStatus").textContent =
+      "Account Error: " + error.message;
+  }
+});
+
+// LOAD CHAT MESSAGES
+function loadMessages() {
+  if (stopMessages) {
+    stopMessages();
+    stopMessages = null;
+  }
+
+  const messagesQuery = query(
+    collection(db, "rooms", "main", "messages"),
+    orderBy("createdAt")
+  );
+
+  stopMessages = onSnapshot(
+    messagesQuery,
+    snapshot => {
+      $("messages").innerHTML = "";
+
+      snapshot.forEach(item => {
+        const data = item.data();
+
+        const p = document.createElement("p");
+
+        p.textContent =
+          (data.nickname || "User") + ": " + (data.text || "");
+
+        $("messages").appendChild(p);
+      });
+
+      $("messages").scrollTop =
+        $("messages").scrollHeight;
+    },
+    error => {
+      $("chatStatus").textContent = error.message;
+    }
+  );
+}
+
+// SEND CHAT MESSAGE
+$("send").onclick = async () => {
+  try {
+    if (!currentUser) {
+      throw new Error("အရင် Login ဝင်ပါ။");
+    }
+
+    const messageText = $("message").value.trim();
+
+    if (!messageText) return;
+
+    const profile = await getDoc(
+      doc(db, "users", currentUser.uid)
+    );
+
+    await addDoc(
+      collection(db, "rooms", "main", "messages"),
+      {
+        uid: currentUser.uid,
+        nickname: profile.data()?.nickname || "User",
+        text: messageText,
+        createdAt: serverTimestamp()
+      }
+    );
+
+    $("message").value = "";
+
+  } catch (error) {
+    $("chatStatus").textContent = error.message;
+  }
+};
+
+// LOGOUT
+$("logout").onclick = async () => {
+  try {
+    await signOut(auth);
+
+  } catch (error) {
+    $("chatStatus").textContent = error.message;
+  }
+};
+
+// THEME
 function setTheme(theme) {
   if (theme !== "light" && theme !== "dark") {
     theme = "dark";
@@ -1819,20 +1998,22 @@ function setTheme(theme) {
   );
 
   document.body.classList.add("theme-" + theme);
+
   localStorage.setItem("aaaChatTheme", theme);
 }
 
 window.setTheme = setTheme;
 
 document.querySelectorAll("[data-theme]").forEach(button => {
-  button.onclick = () => setTheme(button.dataset.theme);
+  button.onclick = () => {
+    setTheme(button.dataset.theme);
+  };
 });
 
 const savedTheme = localStorage.getItem("aaaChatTheme");
-setTheme(savedTheme === "light" ? "light" : "dark"); localStorage.getItem("aaaChatTheme");
-if (savedTheme) {
-  setTheme(savedTheme);
-}
+
+setTheme(savedTheme === "light" ? "light" : "dark");
+
 </script>
 </body>
 </html>
